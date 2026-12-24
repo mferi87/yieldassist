@@ -1,9 +1,8 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '../store/authStore'
 import { useCropStore, Crop } from '../store/cropStore'
-import { useUserStore, User } from '../store/userStore'
+import { useUserStore } from '../store/userStore'
 import {
     Plus,
     Search,
@@ -11,9 +10,6 @@ import {
     Trash2,
     Save,
     X,
-    MoreVertical,
-    CheckCircle,
-    XCircle,
     Globe,
     Upload,
     Loader2,
@@ -21,12 +17,11 @@ import {
     Sprout,
     Shield
 } from 'lucide-react'
-import { getCropEmoji, isBase64Image } from '../utils/cropUtils'
+import { getCropEmoji } from '../utils/cropUtils'
 
 type Tab = 'crops' | 'users'
 
 export default function AdminPage() {
-    const { t } = useTranslation()
     const navigate = useNavigate()
     const { user } = useAuthStore()
     const { crops, isLoading: cropsLoading, fetchCrops, createCrop, updateCrop, deleteCrop } = useCropStore()
@@ -101,8 +96,14 @@ export default function AdminPage() {
                     per_cell: cropForm.per_cell || 1,
                     spacing_cm: cropForm.spacing_cm || 25,
                     row_spacing_cm: cropForm.row_spacing_cm || 25,
-                    is_public: cropForm.is_public,
-                    is_approved: cropForm.is_approved,
+                    plant_month_start: cropForm.plant_month_start ?? null,
+                    plant_month_end: cropForm.plant_month_end ?? null,
+                    care_month_start: cropForm.care_month_start ?? null,
+                    care_month_end: cropForm.care_month_end ?? null,
+                    harvest_month_start: cropForm.harvest_month_start ?? null,
+                    harvest_month_end: cropForm.harvest_month_end ?? null,
+                    is_public: cropForm.is_public ?? true,
+                    is_approved: cropForm.is_approved ?? true,
                     icon: cropForm.icon
                 }
                 await createCrop(newCropData)

@@ -42,22 +42,6 @@ const calculatePlantCount = (placement: CropPlacement): number => {
 
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
-// Get timeline months based on status (simplified - assumes current year growing season)
-const getTimelineMonths = (status: string) => {
-    // Simplified timeline based on status
-    switch (status) {
-        case 'planted':
-            return { plantMonth: new Date().getMonth(), harvestMonth: new Date().getMonth() + 3 }
-        case 'growing':
-            return { plantMonth: new Date().getMonth() - 1, harvestMonth: new Date().getMonth() + 2 }
-        case 'harvested':
-            return { plantMonth: new Date().getMonth() - 3, harvestMonth: new Date().getMonth() }
-        case 'planned':
-        default:
-            return { plantMonth: new Date().getMonth() + 1, harvestMonth: new Date().getMonth() + 4 }
-    }
-}
-
 export default function CropsPage() {
     const { t } = useTranslation()
     const { gardenId } = useParams()

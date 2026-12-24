@@ -1,7 +1,7 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, type ReactNode } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { api } from "../api/client";
-import { ArrowLeft, RefreshCw, Cpu, Activity, Signal, Eye, EyeOff, MoreHorizontal, X, Power, Save } from 'lucide-react'
+import { ArrowLeft, RefreshCw, Cpu, Activity, Eye, EyeOff, MoreHorizontal, X, Power, Save } from 'lucide-react'
 
 interface ZigbeeDevice {
     id: string
@@ -75,15 +75,14 @@ export default function ZigbeeDevicesPage() {
                 is_tracked: newStatus
             })
         } catch (err) {
-            // Revert on error
+            // Revert to original tracking status on error
             setDevices(prev => prev.map(d =>
-                d.id === device.id ? { ...d, is_tracked: !device.is_tracked } : d
+                d.id === device.id ? { ...d, is_tracked: device.is_tracked } : d
             ))
             if (selectedDevice && selectedDevice.id === device.id) {
-                setSelectedDevice(prev => prev ? { ...prev, is_tracked: !device.is_tracked } : null)
+                setSelectedDevice(prev => prev ? { ...prev, is_tracked: device.is_tracked } : null)
             }
             console.error("Failed to toggle tracking", err)
-            // alert("Failed to update tracking status")
         }
     }
 
@@ -312,13 +311,13 @@ export default function ZigbeeDevicesPage() {
                             </tr>
                         </thead>
                         <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                            {devices.sort((a, b) => {
+                            {[...devices].sort((a, b) => {
                                 // 1. Tracked first
                                 if (a.is_tracked && !b.is_tracked) return -1;
                                 if (!a.is_tracked && b.is_tracked) return 1;
 
                                 // 2. Alphabetical by friendly_name
-                                return a.friendly_name.localeCompare(b.friendly_name);
+                                return (a.friendly_name || '').localeCompare(b.friendly_name || '');
                             }).map((device) => (
                                 <tr key={device.id} className="cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700" onClick={() => setSelectedDevice(device)}>
                                     <td className="px-6 py-4 whitespace-nowrap">
@@ -431,8 +430,8 @@ export default function ZigbeeDevicesPage() {
                             <div>
                                 <h3 className="text-sm font-medium text-gray-900 dark:text-white mb-3 uppercase tracking-wider">Entities</h3>
                                 <div className="grid gap-4 sm:grid-cols-2">
-                                    {(function renderExposes(exposes: any[], pathPrefix: string = 'root', parentProperty: string = '') {
-                                        return exposes?.flatMap((expose, idx) => {
+                                    {(function renderExposes(exposes: any[], pathPrefix: string = 'root', parentProperty: string = ''): ReactNode {
+                                        return exposes?.flatMap((expose, idx): ReactNode => {
                                             const currentPath = `${pathPrefix}-${idx}`
 
                                             // Handle Nested Features (e.g. switch type with features, OR composite)

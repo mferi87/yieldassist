@@ -382,10 +382,7 @@ function Section({ title, subtitle, icon, helpText, color, children }: {
 function TriggerCard({ trigger, devices, onChange, onRemove, canRemove }: {
     trigger: AutomationTrigger; devices: ZigbeeDevice[]; onChange: (t: AutomationTrigger) => void; onRemove: () => void; canRemove: boolean
 }) {
-    const [triggerType, setTriggerType] = useState(trigger.type)
-
     const changeTriggerType = (type: string) => {
-        setTriggerType(type as any)
         if (type === 'state') onChange(createEmptyStateTrigger())
         else if (type === 'device_state_changed') onChange(createEmptyDeviceStateChangedTrigger())
         else if (type === 'time') onChange(createEmptyTimeTrigger())
@@ -396,7 +393,7 @@ function TriggerCard({ trigger, devices, onChange, onRemove, canRemove }: {
         <div className="bg-gray-50 dark:bg-dark-bg rounded-xl p-4 border border-gray-200 dark:border-gray-700 relative group">
             <div className="flex items-center gap-2 mb-3">
                 <GripVertical className="w-4 h-4 text-gray-300 dark:text-gray-600" />
-                <select value={triggerType} onChange={e => changeTriggerType(e.target.value)} className="text-sm font-medium bg-transparent border-none outline-none text-gray-700 dark:text-gray-300 cursor-pointer">
+                <select value={trigger.type} onChange={e => changeTriggerType(e.target.value)} className="text-sm font-medium bg-transparent border-none outline-none text-gray-700 dark:text-gray-300 cursor-pointer">
                     <option value="state">🔌 Device state matches</option>
                     <option value="device_state_changed">⚡ Device updated</option>
                     <option value="time">🕐 At a specific time</option>

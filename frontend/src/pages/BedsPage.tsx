@@ -143,7 +143,8 @@ export default function BedsPage() {
     useEffect(() => {
         if (selectedBed) {
             // Small delay to ensure container is rendered with new layout
-            setTimeout(handleFitToScreen, 100)
+            const timer = setTimeout(handleFitToScreen, 100)
+            return () => clearTimeout(timer)
         }
     }, [selectedBed, editMode])
 
@@ -151,12 +152,6 @@ export default function BedsPage() {
     const cellSize = baseCellSize * zoomLevel // Scaled cell size
     const gridWidth = selectedBed?.width_cells || 4
     const gridHeight = selectedBed?.height_cells || 8
-
-    const getEffectiveSpacing = () => {
-        if (customSpacing !== null) return customSpacing
-        if (selectedCrop) return selectedCrop.spacing_cm
-        return 25
-    }
 
     // Calculate the preview area for a given cell position
     const getPreviewArea = (startX: number, startY: number) => {
@@ -1204,7 +1199,7 @@ export default function BedsPage() {
                                     </button>
                                     <button
                                         onClick={async () => {
-                                            if (!currentZone || !currentZone.name) return
+                                            if (!currentZone || !currentZone.name || !selectedBed) return
 
                                             try {
                                                 // Create or get zone ID

@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useGardenStore, type Garden } from '../store/gardenStore'
 import { Plus, Sprout, Loader2, ArrowRight, X, Settings, Trash2, Upload } from 'lucide-react'
-import { api } from '../api/client'
 
 export default function GardensPage() {
     const { t } = useTranslation()
@@ -180,8 +179,10 @@ function GardenCard({ garden, onUpdate, onDelete }: GardenCardProps) {
     const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0]
         if (file) {
+            const objectUrl = URL.createObjectURL(file)
             const img = new Image()
             img.onload = () => {
+                URL.revokeObjectURL(objectUrl)
                 // Resize to max 600x600 to save space
                 const maxWidth = 600
                 const maxHeight = 600
@@ -202,9 +203,12 @@ function GardenCard({ garden, onUpdate, onDelete }: GardenCardProps) {
 
                 // Convert to compressed JPEG (0.7 quality)
                 const compressedImage = canvas.toDataURL('image/jpeg', 0.7)
-                setEditForm({ ...editForm, preview_image: compressedImage })
+                setEditForm((prev) => ({ ...prev, preview_image: compressedImage }))
             }
-            img.src = URL.createObjectURL(file)
+            img.onerror = () => {
+                URL.revokeObjectURL(objectUrl)
+            }
+            img.src = objectUrl
         }
     }
 

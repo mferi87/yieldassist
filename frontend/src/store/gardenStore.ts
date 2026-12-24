@@ -51,7 +51,7 @@ interface GardenState {
     deleteZone: (id: string) => Promise<void>
 }
 
-export const useGardenStore = create<GardenState>((set, get) => ({
+export const useGardenStore = create<GardenState>((set) => ({
     gardens: [],
     currentGarden: null,
     beds: [],

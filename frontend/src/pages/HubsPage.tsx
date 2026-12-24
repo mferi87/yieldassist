@@ -31,6 +31,7 @@ export default function HubsPage() {
     }
 
     return (
+        <div className="h-full overflow-y-auto w-full">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
             <h1 className="text-2xl font-bold text-gray-900 dark:text-white mb-8">Hub Management</h1>
 
@@ -53,7 +54,7 @@ export default function HubsPage() {
                                 <div className="space-y-2 mb-4">
                                     <div className="flex items-center text-sm text-gray-500">
                                         <Clock className="w-4 h-4 mr-2" />
-                                        Last seen: {new Date(hub.last_seen || '').toLocaleString()}
+                                        Last seen: {hub.last_seen ? new Date(hub.last_seen).toLocaleString() : 'Never'}
                                     </div>
                                 </div>
                                 <div className="flex space-x-2">
@@ -118,17 +119,17 @@ export default function HubsPage() {
                                 <div className="space-y-2 mb-4">
                                     <div className="flex items-center text-sm text-gray-500">
                                         <Clock className="w-4 h-4 mr-2" />
-                                        Last seen: {new Date(hub.last_seen || '').toLocaleString()}
+                                        Last seen: {hub.last_seen ? new Date(hub.last_seen).toLocaleString() : 'Never'}
                                     </div>
                                 </div>
                                 <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
                                     <div className="flex justify-between items-center">
-                                        <a href={`/hubs/${hub.id}/devices`} className="text-indigo-600 hover:text-indigo-900 text-sm font-medium">
+                                        <Link to={`/hubs/${hub.id}/devices`} className="text-indigo-600 hover:text-indigo-900 text-sm font-medium">
                                             Manage Devices &rarr;
-                                        </a>
-                                        <a href={`/hubs/${hub.id}/automations`} className="text-indigo-600 hover:text-indigo-900 text-sm font-medium">
+                                        </Link>
+                                        <Link to={`/hubs/${hub.id}/automations`} className="text-indigo-600 hover:text-indigo-900 text-sm font-medium">
                                             Automations &rarr;
-                                        </a>
+                                        </Link>
                                     </div>
                                 </div>
                             </div>
@@ -136,6 +137,7 @@ export default function HubsPage() {
                     </div>
                 )}
             </div>
+        </div>
         </div>
     )
 }
