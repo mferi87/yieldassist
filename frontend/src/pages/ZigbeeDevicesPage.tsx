@@ -17,6 +17,34 @@ interface ZigbeeDevice {
     state: Record<string, any>
 }
 
+function buildGetPayload(exposes: any[]): Record<string, string> {
+    const primary: Record<string, string> = {}
+    const fallback: Record<string, string> = {}
+
+    const visit = (items: any[]) => {
+        if (!Array.isArray(items)) return
+        for (const item of items) {
+            if (!item || typeof item !== 'object') continue
+            if (Array.isArray(item.features) && item.type !== 'composite') {
+                visit(item.features)
+                continue
+            }
+            if (item.property && typeof item.access === 'number' && (item.access & 4) !== 0) {
+                if (item.category !== 'config') {
+                    primary[item.property] = ''
+                } else {
+                    fallback[item.property] = ''
+                }
+            }
+        }
+    }
+
+    visit(exposes)
+    if (Object.keys(primary).length > 0) return primary
+    if (Object.keys(fallback).length > 0) return fallback
+    return { state: '' }
+}
+
 export default function ZigbeeDevicesPage() {
     const { hubId } = useParams()
     const [devices, setDevices] = useState<ZigbeeDevice[]>([])
@@ -27,11 +55,44 @@ export default function ZigbeeDevicesPage() {
 
     // Ref to track the currently selected device ID to avoid race conditions in async fetchDevices
     const selectedDeviceIdRef = useRef<string | null>(null)
+    const refreshTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
     // Sync ref with state
     useEffect(() => {
         selectedDeviceIdRef.current = selectedDevice?.id || null
     }, [selectedDevice])
+
+    // Clean up any pending refresh timeout on unmount
+    useEffect(() => {
+        return () => {
+            if (refreshTimeoutRef.current) {
+                clearTimeout(refreshTimeoutRef.current)
+            }
+        }
+    }, [])
+
+    const refreshDeviceState = (device: ZigbeeDevice) => {
+        if (!hubId) return
+        if (refreshTimeoutRef.current) {
+            clearTimeout(refreshTimeoutRef.current)
+        }
+        const getPayload = buildGetPayload(device.exposes)
+        api.post(`/api/hubs/${hubId}/command`, {
+            ieee_address: device.ieee_address,
+            payload: getPayload,
+            mode: "get"
+        }).then(() => {
+            // Wait for round trip (MQTT -> Agent -> WS -> Backend -> DB)
+            refreshTimeoutRef.current = setTimeout(() => {
+                fetchDevices()
+            }, 2000)
+        }).catch(err => console.error("Failed to refresh", err))
+    }
+
+    const handleSelectDevice = (device: ZigbeeDevice) => {
+        setSelectedDevice(device)
+        refreshDeviceState(device)
+    }
 
     const fetchDevices = async () => {
         setIsLoading(true)
@@ -319,7 +380,7 @@ export default function ZigbeeDevicesPage() {
                                 // 2. Alphabetical by friendly_name
                                 return (a.friendly_name || '').localeCompare(b.friendly_name || '');
                             }).map((device) => (
-                                <tr key={device.id} className="cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700" onClick={() => setSelectedDevice(device)}>
+                                <tr key={device.id} className="cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700" onClick={() => handleSelectDevice(device)}>
                                     <td className="px-6 py-4 whitespace-nowrap">
                                         <div className="flex items-center">
                                             <div className="ml-4">
@@ -403,22 +464,7 @@ export default function ZigbeeDevicesPage() {
                                     </button>
                                 </div>
                                 <button
-                                    onClick={() => {
-                                        // Send 'get' command
-                                        api.post(`/api/hubs/${hubId}/command`, {
-                                            ieee_address: selectedDevice.ieee_address,
-                                            payload: {},
-                                            mode: "get"
-                                        }).then(() => {
-                                            // alert("Refresh requested")
-                                            // Wait for round trip (MQTT -> Agent -> WS -> Backend -> DB)
-                                            // Using timeout to allow backend to process
-                                            setTimeout(() => {
-                                                fetchDevices()
-                                            }, 2000)
-                                        })
-                                            .catch(err => console.error("Failed to refresh", err))
-                                    }}
+                                    onClick={() => refreshDeviceState(selectedDevice)}
                                     className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-gray-700 bg-white border border-gray-300 rounded-md shadow-sm hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-600 dark:hover:bg-gray-700"
                                 >
                                     <RefreshCw className="w-3.5 h-3.5" />

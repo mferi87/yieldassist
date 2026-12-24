@@ -5,13 +5,11 @@ __pycache__/
 .venv/
 venv/
 
-# Environment files
+# Environment & hub runtime files
 .env
 .env.local
 .env.*.local
-hub_agent/data/credentials.json
-hub_agent/data/chip_id
-hub_agent/data/*.tmp
+hub_agent/data/
 
 # Docker compose with private settings
 docker-compose.yml
