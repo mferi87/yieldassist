@@ -25,7 +25,7 @@ async def ws_loop(hub_id, access_token, mqtt_client, automation_engine=None):
     Connect to the backend WebSocket and handle incoming messages.
     Runs until the connection drops, then returns so the caller can reconnect.
     """
-    from mqtt_handler import set_ws_send_callback, set_event_loop
+    from mqtt_handler import set_ws_send_callback, set_event_loop, get_cached_devices
     import asyncio
 
     loop = asyncio.get_running_loop()
@@ -53,6 +53,14 @@ async def ws_loop(hub_id, access_token, mqtt_client, automation_engine=None):
             try:
                 # Send initial heartbeat
                 await send_ws_message(ws, "heartbeat", {})
+
+                # Push any already-discovered devices immediately and request a fresh list
+                cached_devices = get_cached_devices()
+                if cached_devices:
+                    await send_ws_message(ws, "device_discovery", cached_devices)
+                    logger.info(f"Synced {len(cached_devices)} cached Zigbee device(s) over WebSocket")
+                if mqtt_client:
+                    mqtt_client.publish("zigbee2mqtt/bridge/request/devices", "{}", retain=False)
 
                 # Fetch automations on connect
                 if automation_engine:

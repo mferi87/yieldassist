@@ -5,9 +5,15 @@ from config import logger, MQTT_BROKER, MQTT_PORT, MQTT_USERNAME, MQTT_PASSWORD
 
 # Module-level state (mutated only on the asyncio event loop thread)
 device_map = {}
+_last_discovered_devices = []
 _ws_send_callback = None
 _event_loop = None
 _automation_engine = None
+
+
+def get_cached_devices():
+    """Return the most recently discovered device list for re-syncing on WS connect."""
+    return list(_last_discovered_devices)
 
 
 def set_event_loop(loop):
@@ -77,7 +83,7 @@ def _process_mqtt_message(topic: str, payload: str):
 
 def _handle_device_discovery(payload: str):
     """Process device list from zigbee2mqtt bridge."""
-    global device_map
+    global device_map, _last_discovered_devices
     parsed = json.loads(payload)
 
     # Handle both direct list and response wrapper format
@@ -113,6 +119,7 @@ def _handle_device_discovery(payload: str):
         })
 
     device_map = new_device_map
+    _last_discovered_devices = backend_devices
     logger.info(f"Discovered {len(backend_devices)} Zigbee device(s)")
     _schedule_ws_send("device_discovery", backend_devices)
 
