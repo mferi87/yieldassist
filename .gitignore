@@ -10,6 +10,7 @@ venv/
 .env.local
 .env.*.local
 hub_agent/data/credentials.json
+hub_agent/data/chip_id
 hub_agent/data/*.tmp
 
 # Docker compose with private settings

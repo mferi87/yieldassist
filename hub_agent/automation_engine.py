@@ -11,10 +11,22 @@ logger = logging.getLogger("HubAgent.AutomationEngine")
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 AUTOMATIONS_FILE = os.path.join(DATA_DIR, "automations.json")
 
+
+def _values_equal(a: Any, b: Any) -> bool:
+    if a == b:
+        return True
+    if isinstance(a, bool) or isinstance(b, bool):
+        return str(a).strip().lower() == str(b).strip().lower()
+    try:
+        return float(a) == float(b)
+    except (ValueError, TypeError):
+        return str(a) == str(b)
+
+
 # Supported comparison operators
 OPERATORS = {
-    "==": lambda a, b: a == b,
-    "!=": lambda a, b: a != b,
+    "==": _values_equal,
+    "!=": lambda a, b: not _values_equal(a, b),
     ">":  lambda a, b: float(a) > float(b),
     "<":  lambda a, b: float(a) < float(b),
     ">=": lambda a, b: float(a) >= float(b),
@@ -31,25 +43,35 @@ class AutomationEngine:
     - Multiple conditions (AND logic)
     - Sequential actions with control flow (choose, if-then, delay, condition)
     - Async action execution with real delay support
-    - Per-automation cooldown to prevent retriggering
+    - Per-automation task tracking to prevent duplicate runs
     """
 
     def __init__(self):
-        self._rules = []
-        self._device_states = {}  # Cache of last known device states
+        self._rules: List[dict] = []
+        self._device_states: Dict[str, dict] = {}  # Cache of last known device states
         self._mqtt_client = None
-        self._event_loop = None
-        self._running_automations = set()  # IDs of currently executing automations
-        
+        self._event_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._running_tasks: Dict[str, asyncio.Task] = {}
+        self._time_monitor_task: Optional[asyncio.Task] = None
+
     def set_mqtt_client(self, mqtt_client):
         """Set MQTT client for publishing commands directly."""
         self._mqtt_client = mqtt_client
 
-    def set_event_loop(self, loop):
-        """Set the asyncio event loop for scheduling async action execution."""
+    def set_event_loop(self, loop: asyncio.AbstractEventLoop):
+        """Set the asyncio event loop and start the time trigger monitor once."""
         self._event_loop = loop
-        # Start time trigger monitor task
-        loop.create_task(self._monitor_time_triggers())
+        if self._time_monitor_task is None or self._time_monitor_task.done():
+            self._time_monitor_task = loop.create_task(self._monitor_time_triggers())
+
+    def stop(self):
+        """Cancel background time monitor and any running automation tasks."""
+        if self._time_monitor_task and not self._time_monitor_task.done():
+            self._time_monitor_task.cancel()
+        for task in list(self._running_tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._running_tasks.clear()
 
     def load(self, automations):
         """
@@ -61,28 +83,46 @@ class AutomationEngine:
         """
         all_rules = automations or []
         self._rules = [r for r in all_rules if r.get("enabled", True)]
+
+        # Cancel in-flight tasks for rules that were disabled or removed
+        active_ids = {r.get("id", r.get("name", "unknown")) for r in self._rules}
+        for rule_id in list(self._running_tasks.keys()):
+            if rule_id not in active_ids:
+                task = self._running_tasks.pop(rule_id, None)
+                if task and not task.done():
+                    task.cancel()
+
         logger.info(f"Loaded {len(self._rules)} enabled automation(s) (of {len(all_rules)} total)")
         self.save_to_disk()
 
     def save_to_disk(self):
-        """Persist current rules to local JSON file."""
+        """Atomically persist current rules to local JSON file."""
         try:
             os.makedirs(DATA_DIR, exist_ok=True)
-            with open(AUTOMATIONS_FILE, "w") as f:
+            tmp_path = f"{AUTOMATIONS_FILE}.tmp"
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
                 json.dump(self._rules, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, AUTOMATIONS_FILE)
             logger.info(f"Saved {len(self._rules)} automation(s) to {AUTOMATIONS_FILE}")
         except Exception as e:
             logger.error(f"Failed to save automations to disk: {e}")
 
     def load_from_disk(self) -> bool:
-        """Load rules from local JSON file. Returns True if successful."""
+        """Load enabled rules from local JSON file. Returns True if successful."""
         if not os.path.exists(AUTOMATIONS_FILE):
             logger.info("No local automations file found")
             return False
         try:
             with open(AUTOMATIONS_FILE, "r") as f:
-                self._rules = json.load(f)
-            logger.info(f"Loaded {len(self._rules)} automation(s) from local file")
+                loaded = json.load(f)
+            if isinstance(loaded, list):
+                self._rules = [r for r in loaded if isinstance(r, dict) and r.get("enabled", True)]
+            else:
+                self._rules = []
+            logger.info(f"Loaded {len(self._rules)} enabled automation(s) from local file")
             return True
         except Exception as e:
             logger.error(f"Failed to load automations from disk: {e}")
@@ -91,49 +131,55 @@ class AutomationEngine:
     @property
     def rules(self):
         return list(self._rules)
-    
+
     def update_device_state(self, ieee_address: str, state: dict):
         """Update cached device state and evaluate automations."""
-        # Merge state update
+        if not isinstance(state, dict):
+            return
+        prev_state = dict(self._device_states.get(ieee_address, {}))
         if ieee_address not in self._device_states:
             self._device_states[ieee_address] = {}
         self._device_states[ieee_address].update(state)
-        
+
         # Evaluate triggers against this state change
-        self._evaluate_on_state_change(ieee_address, state)
-    
-    def _monitor_time_triggers(self):
-        """Check time pattern triggers every second loop."""
-        import asyncio
-        async def _loop():
-            while True:
-                try:
-                    now = datetime.now()
+        self._evaluate_on_state_change(ieee_address, state, prev_state)
+
+    async def _monitor_time_triggers(self):
+        """Check time pattern triggers once per wall-clock second."""
+        last_checked_second: Optional[str] = None
+        while True:
+            try:
+                now = datetime.now()
+                current_sec = now.strftime("%Y-%m-%d %H:%M:%S")
+                if current_sec != last_checked_second:
+                    last_checked_second = current_sec
                     self._check_time_triggers(now)
-                    
-                    # Calculate sleep time to align with next second
-                    to_sleep = 1.0 - (now.microsecond / 1_000_000)
-                    await asyncio.sleep(to_sleep)
-                except Exception as e:
-                    logger.error(f"Error in time trigger monitor: {e}")
-                    await asyncio.sleep(1)
-        return _loop()
+
+                # Calculate sleep time to align with next second
+                to_sleep = max(0.05, 1.0 - (now.microsecond / 1_000_000))
+                await asyncio.sleep(to_sleep)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Error in time trigger monitor: {e}")
+                await asyncio.sleep(1)
 
     def _check_time_triggers(self, now: datetime):
         """Evaluate time triggers for all rules against current time."""
         for rule in self._rules:
             rule_id = rule.get("id", rule.get("name", "unknown"))
-            
-            # Skip if this automation is already running (cooldown)
-            if rule_id in self._running_automations:
+
+            # Skip if this automation is already running
+            existing = self._running_tasks.get(rule_id)
+            if existing and not existing.done():
                 continue
-                
+
             # Check if any time-based trigger matches
             if self._matches_time_trigger(rule, now):
                 # Check conditions (AND logic)
                 if not self._check_conditions(rule):
                     continue
-                    
+
                 logger.info(f"Time trigger matched for '{rule.get('name')}' — scheduling execution")
                 self._schedule_actions(rule_id, rule.get("name", "?"), rule.get("actions", []))
 
@@ -151,64 +197,69 @@ class AutomationEngine:
         return False
 
     def _check_single_time_trigger(self, trigger: dict, now: datetime) -> bool:
-        """Check if a specific time trigger matches (HH:MM:SS)."""
+        """Check if a specific time trigger matches (HH:MM or HH:MM:SS)."""
         at_time = trigger.get("at")
-        if not at_time:
+        if not at_time or not isinstance(at_time, str):
             return False
-            
-        current_time_str = now.strftime("%H:%M:%S")
-        
-        # Exact match required
-        return at_time == current_time_str
+
+        parts = at_time.strip().split(":")
+        if len(parts) == 2:
+            parts.append("00")
+        if len(parts) != 3:
+            return False
+        try:
+            normalized = f"{int(parts[0]):02d}:{int(parts[1]):02d}:{int(parts[2]):02d}"
+        except ValueError:
+            return False
+
+        return normalized == now.strftime("%H:%M:%S")
 
     def _check_single_time_pattern(self, trigger: dict, now: datetime) -> bool:
         """Check if a single time_pattern trigger matches."""
-        # Check hours, minutes, seconds. Default to wildcards if missing?? 
-        # Actually usually if missing it means 0 or *? 
-        # Home Assistant defaults: if omitted, it matches '*' for time_pattern? 
-        # No, HA docs say: "At least one of hours, minutes or seconds must be specified."
-        # If not specified, it matches *? No, HA matches * if specified as *.
-        # But here my UI defaults empty strings or numbers. 
-        # Let's assume omitted means '*' (match any) for now, or handled by UI sending '*'
-        
+        hours = trigger.get("hours")
+        minutes = trigger.get("minutes")
+        seconds = trigger.get("seconds")
+
+        # Default omitted seconds to 0 when hours or minutes is specified
+        # so e.g. minutes="/5" fires once at :00 instead of 60 times
+        if (seconds is None or str(seconds).strip() == "") and (
+            (hours is not None and str(hours).strip() != "")
+            or (minutes is not None and str(minutes).strip() != "")
+        ):
+            seconds = "0"
+
         return (
-            self._match_time_part(trigger.get("hours"), now.hour) and
-            self._match_time_part(trigger.get("minutes"), now.minute) and
-            self._match_time_part(trigger.get("seconds"), now.second)
+            self._match_time_part(hours, now.hour) and
+            self._match_time_part(minutes, now.minute) and
+            self._match_time_part(seconds, now.second)
         )
 
     def _match_time_part(self, pattern: Any, current: int) -> bool:
         """Match a time part (hour/minute/second) against a pattern."""
-        # Convert explicit int to string for consistent handling, or handle int directly
         if pattern is None or pattern == "":
-            return True # Treat empty as wildcard? Or should it be 0? 
-                        # In my UI I used placeholders. The store initializes to strings.
-                        # If undefined in JSON, assuming wildcard makes sense for 'every' semantically 
-                        # but usually 'at 10:00' implies seconds=0 if omitted.
-                        # However, 'time_pattern' is powerful. 
-                        # Let's treat None/Empty as '*' (Any).
             return True
-            
+
         s_pattern = str(pattern).strip()
-        
+
         if s_pattern == "*":
             return True
-            
+
         if s_pattern.startswith("/"):
             try:
                 divisor = int(s_pattern[1:])
-                if divisor == 0: return False # Prevent division by zero
+                if divisor <= 0:
+                    return False
                 return current % divisor == 0
             except ValueError:
-                pass
-        
+                return False
+
         # Exact match (number)
         try:
             return int(s_pattern) == current
         except ValueError:
             return False
 
-    def _evaluate_on_state_change(self, ieee_address: str, state: dict):
+    def _evaluate_on_state_change(self, ieee_address: str, state: dict, prev_state: dict):
         """
         Evaluate all automations when a device state changes.
         Triggered automations are scheduled for async execution.
@@ -216,97 +267,131 @@ class AutomationEngine:
         for rule in self._rules:
             try:
                 rule_id = rule.get("id", rule.get("name", "unknown"))
-                
-                # Skip if this automation is already running (cooldown)
-                if rule_id in self._running_automations:
+
+                # Skip if this automation is already running
+                existing = self._running_tasks.get(rule_id)
+                if existing and not existing.done():
                     continue
-                
+
                 # Check if any trigger matches this state change (OR logic)
-                if not self._check_triggers(rule, ieee_address, state):
+                if not self._check_triggers(rule, ieee_address, state, prev_state):
                     continue
-                
+
                 # Check if all conditions are satisfied (AND logic)
                 if not self._check_conditions(rule):
                     logger.debug(f"Automation '{rule.get('name')}' triggered but conditions not met")
                     continue
-                
+
                 logger.info(f"Automation '{rule.get('name')}' triggered and conditions met — scheduling execution")
-                
+
                 # Schedule async action execution on the event loop
                 self._schedule_actions(rule_id, rule.get("name", "?"), rule.get("actions", []))
-                
+
             except Exception as e:
                 logger.error(f"Error evaluating automation '{rule.get('name', '?')}': {e}")
-    
+
     def _schedule_actions(self, rule_id: str, rule_name: str, actions: List[dict]):
         """Schedule async action execution on the event loop."""
         if not self._event_loop:
             logger.error("No event loop set — cannot execute actions asynchronously")
-            # Fallback: execute synchronously without delays
             self._execute_actions_sync(actions)
             return
-        
-        self._running_automations.add(rule_id)
-        asyncio.run_coroutine_threadsafe(
-            self._execute_actions_async(rule_id, rule_name, actions),
-            self._event_loop
-        )
-    
-    def _check_triggers(self, rule: dict, ieee_address: str, state: dict) -> bool:
+
+        def _start():
+            task = self._event_loop.create_task(
+                self._execute_actions_async(rule_id, rule_name, actions)
+            )
+            self._running_tasks[rule_id] = task
+
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+
+        if running_loop is self._event_loop:
+            _start()
+        else:
+            self._event_loop.call_soon_threadsafe(_start)
+
+    def _check_triggers(self, rule: dict, ieee_address: str, state: dict, prev_state: dict) -> bool:
         """Check if any trigger matches (OR logic)."""
         triggers = rule.get("triggers", [])
-        
+
         for trigger in triggers:
             trigger_type = trigger.get("type")
-            
+
             if trigger_type == "state":
-                if self._check_state_trigger(trigger, ieee_address, state):
+                if self._check_state_trigger(trigger, ieee_address, state, prev_state):
                     return True
             elif trigger_type == "device_state_changed":
-                if self._check_device_state_changed_trigger(trigger, ieee_address, state):
+                if self._check_device_state_changed_trigger(trigger, ieee_address, state, prev_state):
                     return True
             # Time triggers handled separately by scheduler
-            
+
         return False
-    
-    def _check_device_state_changed_trigger(self, trigger: dict, ieee_address: str, state: dict) -> bool:
-        """Check if a device state changed trigger matches."""
+
+    def _check_device_state_changed_trigger(
+        self, trigger: dict, ieee_address: str, state: dict, prev_state: dict
+    ) -> bool:
+        """Check if a watched entity's value actually changed compared to prev_state."""
         if trigger.get("device_id") != ieee_address:
             return False
-        
+
         entity = trigger.get("entity")
-        # If entity is specified, it must be present in the state update (meaning it changed/updated)
-        if entity and entity not in state:
+        if entity:
+            if entity not in state or entity not in prev_state:
+                return False
+            return not _values_equal(prev_state[entity], state[entity])
+
+        # No specific entity: fire only if at least one reported key changed from a known previous state
+        if not prev_state:
             return False
-            
-        return True
-    
-    def _check_state_trigger(self, trigger: dict, ieee_address: str, state: dict) -> bool:
-        """Check if a state trigger matches."""
+        return any(
+            k in prev_state and not _values_equal(prev_state[k], v)
+            for k, v in state.items()
+        )
+
+    def _check_state_trigger(
+        self, trigger: dict, ieee_address: str, state: dict, prev_state: dict
+    ) -> bool:
+        """Check if a state trigger matches (rising-edge to prevent flapping)."""
         if trigger.get("device_id") != ieee_address:
             return False
-        
+
         entity = trigger.get("entity")
         operator = trigger.get("operator")
         threshold = trigger.get("value")
-        
+
         if not all([entity, operator is not None, threshold is not None]):
             return False
-        
+
         current_value = state.get(entity)
         if current_value is None:
             return False
-        
+
         op_func = OPERATORS.get(operator)
         if not op_func:
             logger.warning(f"Unknown operator '{operator}' in trigger")
             return False
-        
+
         try:
-            return op_func(current_value, threshold)
+            now_matches = op_func(current_value, threshold)
         except (ValueError, TypeError) as e:
             logger.warning(f"Error comparing {current_value} {operator} {threshold}: {e}")
             return False
+
+        if not now_matches:
+            return False
+
+        # Rising-edge check: do not re-fire if the previous state already satisfied the trigger
+        if entity in prev_state and prev_state[entity] is not None:
+            try:
+                if op_func(prev_state[entity], threshold):
+                    return False
+            except (ValueError, TypeError):
+                pass
+
+        return True
     
     def _check_conditions(self, rule: dict) -> bool:
         """Check if all conditions are satisfied (AND logic)."""
@@ -358,10 +443,13 @@ class AutomationEngine:
             logger.info(f"▶ Starting action sequence for '{rule_name}'")
             await self._run_action_list(actions)
             logger.info(f"✔ Completed action sequence for '{rule_name}'")
+        except asyncio.CancelledError:
+            logger.info(f"⏹ Cancelled action sequence for '{rule_name}'")
+            raise
         except Exception as e:
             logger.error(f"Error executing actions for '{rule_name}': {e}")
         finally:
-            self._running_automations.discard(rule_id)
+            self._running_tasks.pop(rule_id, None)
 
     async def _run_action_list(self, actions: List[dict]):
         """Run a list of actions sequentially (async)."""
@@ -372,10 +460,15 @@ class AutomationEngine:
                 self._publish_device_action(action)
             
             elif action_type == "delay":
-                seconds = action.get("seconds", 0)
-                logger.info(f"⏳ Waiting {seconds}s...")
-                await asyncio.sleep(seconds)
-                logger.info(f"⏳ Delay complete")
+                try:
+                    seconds = max(0.0, float(action.get("seconds", 0)))
+                except (ValueError, TypeError):
+                    logger.warning(f"Invalid delay seconds: {action.get('seconds')!r}")
+                    seconds = 0.0
+                if seconds > 0:
+                    logger.info(f"⏳ Waiting {seconds}s...")
+                    await asyncio.sleep(seconds)
+                    logger.info("⏳ Delay complete")
             
             elif action_type == "choose":
                 await self._run_choose(action)

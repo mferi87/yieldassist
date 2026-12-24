@@ -4,7 +4,7 @@ import { api } from '../api/client'
 export interface ZigbeeDevice {
     id: string
     hub_id: string
-    zone_id?: string
+    zone_id?: string | null
     ieee_address: string
     friendly_name?: string
     model?: string
@@ -23,7 +23,7 @@ interface DeviceStore {
     updateDevice: (id: string, data: Partial<ZigbeeDevice>) => Promise<void>
 }
 
-export const useDeviceStore = create<DeviceStore>((set, get) => ({
+export const useDeviceStore = create<DeviceStore>((set) => ({
     devices: [],
     isLoading: false,
     error: null,

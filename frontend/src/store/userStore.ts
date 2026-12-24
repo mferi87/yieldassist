@@ -18,7 +18,7 @@ interface UserState {
     deleteUser: (userId: string) => Promise<void>
 }
 
-export const useUserStore = create<UserState>((set, get) => ({
+export const useUserStore = create<UserState>((set) => ({
     users: [],
     isLoading: false,
     error: null,

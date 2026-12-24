@@ -10,6 +10,12 @@ export interface Crop {
     per_cell: number
     spacing_cm: number
     row_spacing_cm: number
+    plant_month_start?: number | null
+    plant_month_end?: number | null
+    care_month_start?: number | null
+    care_month_end?: number | null
+    harvest_month_start?: number | null
+    harvest_month_end?: number | null
     care_schedule: Record<string, any>
     is_public: boolean
     is_approved: boolean
@@ -52,7 +58,13 @@ interface CropState {
     }) => Promise<CropPlacement>
     updatePlacement: (id: string, data: Partial<CropPlacement>) => Promise<void>
     deletePlacement: (id: string) => Promise<void>
-    createCrop: (data: Omit<Crop, 'id' | 'care_schedule'> & { care_schedule?: Record<string, any> }) => Promise<void>
+    createCrop: (
+        data: Omit<Crop, 'id' | 'care_schedule' | 'is_public' | 'is_approved'> & {
+            care_schedule?: Record<string, any>
+            is_public?: boolean
+            is_approved?: boolean
+        }
+    ) => Promise<void>
     updateCrop: (id: string, data: Partial<Crop>) => Promise<void>
     deleteCrop: (id: string) => Promise<void>
 }
@@ -119,12 +131,12 @@ export const useCropStore = create<CropState>((set, get) => ({
             }))
         } catch (error: any) {
             set({ error: error.message, isLoading: false })
+            throw error
         }
     },
 
     deletePlacement: async (id) => {
-        const currentPlacements = get().placements
-        const placementToDelete = currentPlacements.find(p => p.id === id)
+        const placementToDelete = get().placements.find(p => p.id === id)
 
         if (!placementToDelete) {
             console.error('Placement not found:', id)
@@ -134,11 +146,11 @@ export const useCropStore = create<CropState>((set, get) => ({
         set({ isLoading: true, error: null })
         try {
             await api.delete(`/api/crops/placements/${id}`)
-            // Immediately update local state
-            set({
-                placements: currentPlacements.filter((p) => p.id !== id),
+            // Immediately update local state using latest snapshot
+            set((state) => ({
+                placements: state.placements.filter((p) => p.id !== id),
                 isLoading: false,
-            })
+            }))
             // Also refetch from server to ensure sync
             if (placementToDelete.bed_id) {
                 const response = await api.get(`/api/crops/placements/bed/${placementToDelete.bed_id}`)
@@ -146,10 +158,11 @@ export const useCropStore = create<CropState>((set, get) => ({
             }
         } catch (error: any) {
             set({ error: error.message, isLoading: false })
+            throw error
         }
     },
 
-    createCrop: async (data: Omit<Crop, 'id' | 'is_public' | 'is_approved' | 'care_schedule'> & { care_schedule?: Record<string, any> }) => {
+    createCrop: async (data) => {
         set({ isLoading: true, error: null })
         try {
             const response = await api.post('/api/crops/', data)

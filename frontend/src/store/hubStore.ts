@@ -44,20 +44,20 @@ export const useHubStore = create<HubStore>((set, get) => ({
     updateHubStatus: async (hubId, status, name) => {
         try {
             await api.put(`/api/hubs/${hubId}/status`, { status, name })
-            // Refresh list
-            get().fetchHubs()
+            await get().fetchHubs()
         } catch (error: any) {
             set({ error: error.message })
+            throw error
         }
     },
 
     deleteHub: async (hubId) => {
         try {
             await api.delete(`/api/hubs/${hubId}`)
-            // Refresh list
-            get().fetchHubs()
+            await get().fetchHubs()
         } catch (error: any) {
             set({ error: error.message })
+            throw error
         }
     }
 }))

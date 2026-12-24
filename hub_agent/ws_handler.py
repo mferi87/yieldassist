@@ -39,36 +39,46 @@ async def ws_loop(hub_id, access_token, mqtt_client, automation_engine=None):
 
     url = f"{WS_URL}/hubs/{hub_id}/ws"
     headers = {"Authorization": f"Bearer {access_token}"}
+    timeout = aiohttp.ClientTimeout(total=30)
 
-    async with aiohttp.ClientSession() as session:
-        async with session.ws_connect(url, headers=headers) as ws:
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.ws_connect(url, headers=headers, heartbeat=30) as ws:
             logger.info("WebSocket Connected!")
 
-            # Wire up the WS send callback for the MQTT thread
+            # Wire up the WS send callback for the MQTT handler
             async def _ws_send(msg_type, payload):
                 await send_ws_message(ws, msg_type, payload)
 
             set_ws_send_callback(_ws_send)
+            try:
+                # Send initial heartbeat
+                await send_ws_message(ws, "heartbeat", {})
 
-            # Send initial heartbeat
-            await send_ws_message(ws, "heartbeat", {})
+                # Fetch automations on connect
+                if automation_engine:
+                    await _fetch_automations(hub_id, access_token, automation_engine)
 
-            # Fetch automations on connect
-            if automation_engine:
-                await _fetch_automations(hub_id, access_token, automation_engine)
+                async for msg in ws:
+                    if msg.type == aiohttp.WSMsgType.TEXT:
+                        try:
+                            data = json.loads(msg.data)
+                        except json.JSONDecodeError:
+                            logger.warning("Ignoring malformed JSON WS message")
+                            continue
+                        if not isinstance(data, dict):
+                            logger.warning("Ignoring non-object WS message")
+                            continue
+                        logger.debug(f"Received WS message: {data}")
+                        await _handle_ws_message(data, mqtt_client, automation_engine)
 
-            async for msg in ws:
-                if msg.type == aiohttp.WSMsgType.TEXT:
-                    data = json.loads(msg.data)
-                    logger.info(f"Received WS message: {data}")
-                    await _handle_ws_message(data, mqtt_client, automation_engine)
-
-                elif msg.type == aiohttp.WSMsgType.CLOSED:
-                    logger.warning("WebSocket Closed")
-                    break
-                elif msg.type == aiohttp.WSMsgType.ERROR:
-                    logger.error("WebSocket Error")
-                    break
+                    elif msg.type == aiohttp.WSMsgType.CLOSED:
+                        logger.warning("WebSocket Closed")
+                        break
+                    elif msg.type == aiohttp.WSMsgType.ERROR:
+                        logger.error("WebSocket Error")
+                        break
+            finally:
+                set_ws_send_callback(None)
 
 
 async def _handle_ws_message(data, mqtt_client, automation_engine):
@@ -127,7 +137,8 @@ async def _fetch_automations(hub_id, access_token, automation_engine):
     try:
         url = f"{SERVER_URL}/hubs/{hub_id}/automations"
         headers = {"Authorization": f"Bearer {access_token}"}
-        async with aiohttp.ClientSession() as session:
+        timeout = aiohttp.ClientTimeout(total=30)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, headers=headers) as resp:
                 if resp.status == 200:
                     automations = await resp.json()
