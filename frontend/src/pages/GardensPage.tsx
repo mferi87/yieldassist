@@ -250,9 +250,10 @@ function GardenCard({ garden, onUpdate, onDelete }: GardenCardProps) {
                             className="w-full h-full object-cover"
                         />
                     ) : (
-                        <div className="flex flex-col items-center text-gray-400">
-                            <Sprout className="w-12 h-12 mb-2" />
-                            <span className="text-xs">No preview</span>
+                        <div className="flex flex-col items-center justify-center px-6 text-center">
+                            <span className="text-3xl font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors line-clamp-2 break-words">
+                                {garden.name}
+                            </span>
                         </div>
                     )}
                 </div>
