@@ -10,7 +10,6 @@ class ZigbeeDeviceBase(BaseModel):
     vendor: Optional[str] = None
     description: Optional[str] = None
     exposes: List[Any] = []
-    exposes: List[Any] = []
     is_online: bool = False
     is_tracked: bool = False
     state: Optional[dict] = {}
@@ -22,9 +21,7 @@ class ZigbeeDeviceCreate(ZigbeeDeviceBase):
 
 class ZigbeeDeviceUpdate(BaseModel):
     friendly_name: Optional[str] = None
-    is_online: Optional[bool] = None
     is_tracked: Optional[bool] = None
-    last_seen: Optional[datetime] = None
     zone_id: Optional[UUID4] = None
 
 

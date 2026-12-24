@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from sqlalchemy.orm import Session
-from typing import List, Optional, Dict
+from typing import List, Optional
 import json
 import uuid
 import secrets
@@ -8,16 +8,28 @@ import logging
 from datetime import datetime
 
 from app.core.database import get_db
+from app.core.security import require_global_admin, require_admin_or_hub_token
 from app.models.hub import Hub, HubStatus
 from app.models.device_zigbee import ZigbeeDevice
-from app.schemas.hub import HubCreate, HubResponse, HubUpdate, HubRegister, HubTokenResponse
-from app.schemas.device_zigbee import ZigbeeDeviceCreate, ZigbeeDeviceResponse
+from app.models.user import User
+from app.schemas.hub import HubResponse, HubUpdate, HubRegister, HubTokenResponse
+from app.schemas.device_zigbee import ZigbeeDeviceResponse
 from app.models.automation import Automation
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 from app.core.ws import manager
+
+
+def _is_valid_mqtt_segment(value: Optional[str]) -> bool:
+    if not value or not isinstance(value, str):
+        return False
+    if any(ch in value for ch in ("/", "+", "#", "\x00")):
+        return False
+    if value.strip().lower() == "bridge":
+        return False
+    return True
 
 @router.post("/hubs/register", response_model=HubTokenResponse)
 def register_hub(hub_in: HubRegister, db: Session = Depends(get_db)):
@@ -72,17 +84,22 @@ def register_hub(hub_in: HubRegister, db: Session = Depends(get_db)):
     )
 
 @router.get("/hubs", response_model=List[HubResponse])
-def read_hubs(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
+def read_hubs(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    current_user: User = Depends(require_global_admin),
+    db: Session = Depends(get_db)
+):
     hubs = db.query(Hub).offset(skip).limit(limit).all()
-    # Fill is_online property
-    for hub in hubs:
-        # This is a bit hacky as is_online is a property, not a DB column in the model file
-        # but pydantic with from_attributes=True should pick it up from the property method.
-        pass 
     return hubs
 
 @router.put("/hubs/{hub_id}/status", response_model=HubResponse)
-def update_hub_status(hub_id: uuid.UUID, status_in: HubUpdate, db: Session = Depends(get_db)):
+def update_hub_status(
+    hub_id: uuid.UUID,
+    status_in: HubUpdate,
+    current_user: User = Depends(require_global_admin),
+    db: Session = Depends(get_db)
+):
     hub = db.query(Hub).filter(Hub.id == hub_id).first()
     if not hub:
         raise HTTPException(status_code=404, detail="Hub not found")
@@ -112,15 +129,20 @@ async def websocket_endpoint(websocket: WebSocket, hub_id: uuid.UUID, token: Opt
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
-    # In a real app, strict token validation:
-    # if hub.access_token != token:
-    #    await websocket.close(...)
-    # For MVP, checking status is APPROVED is key, and we assume the Agent has the token if we enforced it in handshake.
-    # The implementation plan mentioned sending token in WS. Let's verify if provided.
-    if token and token != hub.access_token:
-         logger.warning(f"Invalid token for Hub {hub_id}.")
-         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-         return
+    # Prefer Authorization: Bearer <token> header; fall back to query param for legacy agents
+    provided_token = token
+    auth_header = websocket.headers.get("authorization")
+    if auth_header and auth_header.lower().startswith("bearer "):
+        provided_token = auth_header[7:].strip()
+
+    if (
+        not provided_token
+        or not hub.access_token
+        or not secrets.compare_digest(provided_token, hub.access_token)
+    ):
+        logger.warning(f"Missing or invalid token for Hub {hub_id}.")
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
 
     await manager.connect(hub_id, websocket)
     
@@ -213,7 +235,11 @@ async def websocket_endpoint(websocket: WebSocket, hub_id: uuid.UUID, token: Opt
         # Mark as offline if needed, or rely on last_seen
 
 @router.delete("/hubs/{hub_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_hub(hub_id: uuid.UUID, db: Session = Depends(get_db)):
+def delete_hub(
+    hub_id: uuid.UUID,
+    current_user: User = Depends(require_global_admin),
+    db: Session = Depends(get_db)
+):
     """Delete a hub and its associated devices."""
     hub = db.query(Hub).filter(Hub.id == hub_id).first()
     if not hub:
@@ -228,7 +254,11 @@ def delete_hub(hub_id: uuid.UUID, db: Session = Depends(get_db)):
     db.commit()
 
 @router.get("/hubs/{hub_id}/automations", response_model=List[dict])
-def get_hub_automations(hub_id: uuid.UUID, db: Session = Depends(get_db)):
+def get_hub_automations(
+    hub_id: uuid.UUID,
+    _auth=Depends(require_admin_or_hub_token),
+    db: Session = Depends(get_db)
+):
     """Return all automations for this hub (including disabled ones).
     The hub agent and frontend both use this endpoint:
     - Frontend needs all automations to display and toggle enabled state
@@ -248,7 +278,11 @@ def get_hub_automations(hub_id: uuid.UUID, db: Session = Depends(get_db)):
     ]
 
 @router.get("/hubs/{hub_id}/devices", response_model=List[ZigbeeDeviceResponse])
-def get_hub_devices(hub_id: uuid.UUID, db: Session = Depends(get_db)):
+def get_hub_devices(
+    hub_id: uuid.UUID,
+    current_user: User = Depends(require_global_admin),
+    db: Session = Depends(get_db)
+):
     hub = db.query(Hub).filter(Hub.id == hub_id).first()
     if not hub:
         raise HTTPException(status_code=404, detail="Hub not found")
@@ -260,21 +294,13 @@ def get_hub_devices(hub_id: uuid.UUID, db: Session = Depends(get_db)):
 async def send_hub_command(
     hub_id: uuid.UUID, 
     command: dict, 
+    current_user: User = Depends(require_global_admin),
     db: Session = Depends(get_db)
 ):
     """
     Send a command to a device on the hub.
-    Payload expected: {"ieee_address": "...", "command": {...}} (or whatever agent expects)
-    Actually, let's define a schema for this.
-    For now, flexible dict.
+    Payload expected: {"ieee_address": "...", "payload": {...}, "mode": "set"|"get"}
     """
-    # Check if hub is connected
-    # Manager is in app.core.ws
-    from app.core.ws import manager
-    
-    # We construct the payload for the agent
-    # Agent expects: {"type": "device_command", "payload": { ... }}
-    
     # Validate command inputs
     ieee = command.get("ieee_address")
     payload = command.get("payload", {})
@@ -282,11 +308,15 @@ async def send_hub_command(
     
     if not ieee:
         raise HTTPException(status_code=400, detail="Invalid command format. need ieee_address.")
+    if mode not in ("set", "get"):
+        raise HTTPException(status_code=400, detail="Invalid mode. Must be 'set' or 'get'.")
 
     # Lookup device to get friendly_name
     device = db.query(ZigbeeDevice).filter(ZigbeeDevice.ieee_address == ieee, ZigbeeDevice.hub_id == hub_id).first()
     if not device:
         raise HTTPException(status_code=404, detail="Device not found on this hub")
+    if not _is_valid_mqtt_segment(device.friendly_name):
+        raise HTTPException(status_code=400, detail="Device has an invalid friendly_name for MQTT topics")
 
     msg = {
         "type": "device_command",

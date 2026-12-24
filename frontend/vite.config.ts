@@ -12,7 +12,7 @@ export default defineConfig({
     },
     server: {
         host: '0.0.0.0',
-        allowedHosts: ['yieldassist.net'],
+        allowedHosts: ['yieldassist.net', 'www.yieldassist.net'],
         port: 5173,
         proxy: {
             '/api': {

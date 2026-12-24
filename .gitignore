@@ -9,6 +9,8 @@ venv/
 .env
 .env.local
 .env.*.local
+hub_agent/data/credentials.json
+hub_agent/data/*.tmp
 
 # Docker compose with private settings
 docker-compose.yml

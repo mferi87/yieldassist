@@ -6,7 +6,7 @@ from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.user import User
 from app.models.garden import MemberRole
-from app.models.bed import Bed
+from app.models.bed import Bed, Zone
 from app.models.crop import Crop, CropPlacement
 from app.schemas.crop import (
     CropCreate,
@@ -78,8 +78,8 @@ async def get_crop(
     if not crop:
         raise HTTPException(status_code=404, detail="Crop not found")
     
-    # Check access: public crops or user's own crops
-    if not crop.is_public and crop.created_by != current_user.id:
+    # Check access: public crops, user's own crops, or global admin
+    if not crop.is_public and crop.created_by != current_user.id and not current_user.is_global_admin:
         raise HTTPException(status_code=403, detail="Not authorized to view this crop")
     
     return crop
@@ -180,10 +180,18 @@ async def create_crop_placement(
     
     require_garden_access(db, bed.garden_id, current_user.id, MemberRole.EDITOR)
     
-    # Verify crop exists
+    # Verify crop exists and user can access it
     crop = db.query(Crop).filter(Crop.id == placement_data.crop_id).first()
     if not crop:
         raise HTTPException(status_code=404, detail="Crop not found")
+    if not crop.is_public and crop.created_by != current_user.id and not current_user.is_global_admin:
+        raise HTTPException(status_code=403, detail="Not authorized to place this crop")
+
+    # Verify zone belongs to the target bed if specified
+    if placement_data.zone_id is not None:
+        zone = db.query(Zone).filter(Zone.id == placement_data.zone_id, Zone.bed_id == bed.id).first()
+        if not zone:
+            raise HTTPException(status_code=400, detail="Zone does not belong to this bed")
     
     placement = CropPlacement(**placement_data.model_dump())
     db.add(placement)
@@ -209,6 +217,11 @@ async def update_crop_placement(
     require_garden_access(db, bed.garden_id, current_user.id, MemberRole.EDITOR)
     
     update_data = placement_data.model_dump(exclude_unset=True)
+    if "zone_id" in update_data and update_data["zone_id"] is not None:
+        zone = db.query(Zone).filter(Zone.id == update_data["zone_id"], Zone.bed_id == bed.id).first()
+        if not zone:
+            raise HTTPException(status_code=400, detail="Zone does not belong to this bed")
+
     for field, value in update_data.items():
         setattr(placement, field, value)
     

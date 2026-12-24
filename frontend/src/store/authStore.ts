@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { api } from '../api/client'
+import { api, registerAuthHandlers } from '../api/client'
 
 interface User {
     id: string
@@ -109,5 +109,10 @@ export const useAuthStore = create<AuthState>()(
             },
         }
     )
+)
+
+registerAuthHandlers(
+    () => useAuthStore.getState().token,
+    () => useAuthStore.getState().logout()
 )
 

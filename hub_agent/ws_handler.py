@@ -3,6 +3,16 @@ import aiohttp
 from config import logger, WS_URL
 
 
+def _is_valid_mqtt_segment(value) -> bool:
+    if not value or not isinstance(value, str):
+        return False
+    if any(ch in value for ch in ("/", "+", "#", "\x00")):
+        return False
+    if value.strip().lower() == "bridge":
+        return False
+    return True
+
+
 async def send_ws_message(ws, msg_type, payload):
     """Send a JSON message over the WebSocket connection."""
     if ws and not ws.closed:
@@ -27,10 +37,11 @@ async def ws_loop(hub_id, access_token, mqtt_client, automation_engine=None):
         if mqtt_client:
             automation_engine.set_mqtt_client(mqtt_client)
 
-    url = f"{WS_URL}/hubs/{hub_id}/ws?token={access_token}"
+    url = f"{WS_URL}/hubs/{hub_id}/ws"
+    headers = {"Authorization": f"Bearer {access_token}"}
 
     async with aiohttp.ClientSession() as session:
-        async with session.ws_connect(url) as ws:
+        async with session.ws_connect(url, headers=headers) as ws:
             logger.info("WebSocket Connected!")
 
             # Wire up the WS send callback for the MQTT thread
@@ -80,11 +91,23 @@ async def _handle_ws_message(data, mqtt_client, automation_engine):
 
 def _handle_device_command(payload, mqtt_client):
     """Publish a device command to MQTT."""
+    if not mqtt_client:
+        logger.error("No MQTT client connected — cannot publish device command")
+        return
+
     friendly_name = payload.get("friendly_name")
     cmd = payload.get("command")
     mode = payload.get("mode", "set")
 
-    if friendly_name and (cmd or mode == "get"):
+    if mode not in ("set", "get"):
+        logger.warning(f"Rejected invalid MQTT mode in device_command: {mode!r}")
+        return
+
+    if not _is_valid_mqtt_segment(friendly_name):
+        logger.warning(f"Rejected invalid MQTT friendly_name in device_command: {friendly_name!r}")
+        return
+
+    if cmd or mode == "get":
         topic = f"zigbee2mqtt/{friendly_name}/{mode}"
 
         if mode == "get" and not cmd:
@@ -103,8 +126,9 @@ async def _fetch_automations(hub_id, access_token, automation_engine):
 
     try:
         url = f"{SERVER_URL}/hubs/{hub_id}/automations"
+        headers = {"Authorization": f"Bearer {access_token}"}
         async with aiohttp.ClientSession() as session:
-            async with session.get(url) as resp:
+            async with session.get(url, headers=headers) as resp:
                 if resp.status == 200:
                     automations = await resp.json()
                     automation_engine.load(automations)  # also saves to disk

@@ -411,6 +411,10 @@ class AutomationEngine:
         
         if not device_id or value is None:
             return
+
+        if not isinstance(device_id, str) or any(ch in device_id for ch in ("/", "+", "#", "\x00")) or device_id.strip().lower() == "bridge":
+            logger.warning(f"Rejected invalid MQTT device_id in automation action: {device_id!r}")
+            return
         
         if not self._mqtt_client:
             logger.error("No MQTT client set — cannot publish action")
